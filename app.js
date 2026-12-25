@@ -1,0 +1,340 @@
+'use strict';
+const $ = id => document.getElementById(id);
+const N = 604, KEY = 'itqan.v1';
+const esc = s => String(s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+const ar = n => String(n).replace(/\d/g, d => '٠١٢٣٤٥٦٧٨٩'[d]);
+const src = p => `pages/${String(p).padStart(3, '0')}.webp`;
+
+/* ---------- Données ---------- */
+// rec : { page : { "AAAA-MM-JJ" : nombre de fautes } }
+const blank = () => ({ v: 1, app: 'mushaf-itqan', rec: {}, marks: [], set: { thr: [2, 5, 9], basis: 'last', theme: 'sable' }, pos: 1, saved: null });
+const isDay = d => /^\d{4}-\d\d-\d\d$/.test(d);
+// Ne garde que des valeurs valides : sert au chargement comme à l'import.
+function clean(o) {
+  const b = blank();
+  if (!o || typeof o !== 'object' || typeof o.rec !== 'object' || !o.rec) return null;
+  for (const p in o.rec) {
+    if (!(Number.isInteger(+p) && +p >= 1 && +p <= N)) continue;
+    for (const d in o.rec[p]) { const n = o.rec[p][d]; if (isDay(d) && Number.isInteger(n) && n >= 0) (b.rec[+p] ||= {})[d] = n; }
+  }
+  if (Array.isArray(o.marks)) b.marks = [...new Set(o.marks.filter(p => Number.isInteger(p) && p >= 1 && p <= N))];
+  const s = o.set || {};
+  if (Array.isArray(s.thr) && s.thr.length === 3 && s.thr.every(Number.isInteger) && s.thr[0] >= 1 && s.thr[0] < s.thr[1] && s.thr[1] < s.thr[2]) b.set.thr = s.thr;
+  if (['last', 'avg3', 'sum'].includes(s.basis)) b.set.basis = s.basis;
+  if (['sable', 'nuit'].includes(s.theme)) b.set.theme = s.theme;
+  if (Number.isInteger(o.pos) && o.pos >= 1 && o.pos <= N) b.pos = o.pos;
+  if (typeof o.saved === 'string' && isDay(o.saved)) b.saved = o.saved;
+  return b;
+}
+let db;
+try { db = clean(JSON.parse(localStorage.getItem(KEY))) || blank(); } catch { db = blank(); }
+let warned = false;
+function save() {
+  try { localStorage.setItem(KEY, JSON.stringify(db)); }
+  catch { if (!warned) { warned = true; toast("Enregistrement impossible sur cet appareil. Exporte tes données."); } }
+}
+function today() { const d = new Date(); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`; }
+const fdate = (d, y) => new Date(d + 'T12:00').toLocaleDateString('fr-FR', y ? { weekday: 'short', day: 'numeric', month: 'long', year: 'numeric' } : { day: 'numeric', month: 'short' });
+const f1 = x => x.toLocaleString('fr-FR', { maximumFractionDigits: 1 });
+const pl = (n, w) => `${n} ${w}${n > 1 ? 's' : ''}`;
+
+/* ---------- Découpage du Coran ---------- */
+const lastIdx = (a, p) => { let i = 0; while (i + 1 < a.length && a[i + 1] <= p) i++; return i; };
+const SUR = SURAHS.map(s => s[0]);
+const surahAt = p => lastIdx(SUR, p);
+// Une page appartient au rub qui commence dessus, sinon au rub en cours : aucune page n'est comptée deux fois.
+function units(size) {
+  const out = [];
+  for (let i = 0; i < 240; i += size) out.push([RUBS[i], i + size < 240 ? RUBS[i + size] - 1 : N]);
+  return out;
+}
+const KINDS = {
+  page: { t: 'Page' }, rub: { t: 'Rub', n: 1, f: i => `Rub ${i % 4 + 1} · Hizb ${(i >> 2) + 1}` },
+  nisf: { t: 'Nisf', n: 2, f: i => `Nisf ${i % 2 + 1} · Hizb ${(i >> 1) + 1}` }, hizb: { t: 'Hizb', n: 4, f: i => `Hizb ${i + 1}` },
+  juz: { t: 'Juz', n: 8, f: i => `Juz ${i + 1}` },
+  quart: { t: 'Quart', n: 60, f: i => ['1er', '2e', '3e', '4e'][i] + ' quart du Coran' }, tiers: { t: 'Tiers', n: 80, f: i => ['1er', '2e', '3e'][i] + ' tiers du Coran' }
+};
+for (const k in KINDS) if (KINDS[k].n) KINDS[k].u = units(KINDS[k].n);
+const JUZ = KINDS.juz.u.map(u => u[0]);
+
+/* ---------- Maîtrise ---------- */
+const days = p => Object.keys(db.rec[p] || {}).sort();
+function score(p) {
+  const r = db.rec[p]; if (!r) return null;
+  const d = days(p); if (!d.length) return null;
+  if (db.set.basis === 'sum') return d.reduce((s, k) => s + r[k], 0);
+  const l = db.set.basis === 'avg3' ? d.slice(-3) : d.slice(-1);
+  return l.reduce((s, k) => s + r[k], 0) / l.length;
+}
+const level = v => v === null ? 'n' : v === 0 ? 0 : v <= db.set.thr[0] ? 1 : v <= db.set.thr[1] ? 2 : v <= db.set.thr[2] ? 3 : 4;
+const NAMES = ['Aucune faute', 'Bien', 'Moyen', 'Faible', 'À reprendre'];
+const range = i => { const [a, b, c] = db.set.thr; const r = (x, y) => x === y ? `${x}` : `${x} à ${y}`; return ['0', r(1, a), r(a + 1, b), r(b + 1, c), `${c + 1} et plus`][i]; };
+function stats([a, b]) {
+  let n = 0, s = 0; const lv = [];
+  for (let p = a; p <= b; p++) { const v = score(p); lv.push(level(v)); if (v !== null) { n++; s += v; } }
+  return { n, tot: b - a + 1, avg: n ? s / n : null, lv };
+}
+
+/* ---------- Lecteur ---------- */
+const book = $('book');
+let two = null, slots = [], cur = db.pos, idx = -1, lock = false;
+const slotOf = p => two ? (p - 1) >> 1 : p - 1;
+const pagesOf = i => two ? [2 * i + 1, 2 * i + 2] : [i + 1];
+function layout() {
+  const w = innerWidth > innerHeight && innerWidth >= 900;
+  if (w !== two) {
+    two = w; idx = -1;
+    book.innerHTML = '<div class="spread"></div>'.repeat(two ? N / 2 : N);
+    slots = [...book.children];
+  }
+  jump(cur);
+}
+function jump(p) {
+  cur = Math.min(N, Math.max(1, p)); lock = true;
+  book.scrollLeft = -slotOf(cur) * book.clientWidth;
+  show(slotOf(cur));
+  requestAnimationFrame(() => { lock = false; });
+}
+function show(i) {
+  if (i === idx) return;
+  idx = i;
+  slots.forEach((s, k) => { if (Math.abs(k - i) > 2 && s.firstChild) s.innerHTML = ''; });
+  for (const k of [i, i + 1, i - 1, i + 2, i - 2]) if (slots[k] && !slots[k].firstChild) fill(k);
+  if (!pagesOf(i).includes(cur)) cur = pagesOf(i)[0];
+  db.pos = cur; save(); bar();
+}
+function fill(k) {
+  slots[k].innerHTML = pagesOf(k).map(p => `<article class="pg" data-p="${p}"><div class="im"><img src="${src(p)}" alt="Page ${p}, sourate ${esc(SURAHS[surahAt(p)][1])}" draggable="false"></div><div class="ft"></div></article>`).join('');
+  slots[k].querySelectorAll('.pg').forEach(e => foot(e));
+  slots[k].querySelectorAll('img').forEach(im => im.onerror = () => { im.parentNode.innerHTML = '<p class="err">Page pas encore téléchargée. Connecte-toi à Internet pour la charger.</p>'; });
+}
+function foot(el) {
+  const p = +el.dataset.p, t = today(), r = db.rec[p] || {}, n = r[t], has = n !== undefined;
+  const old = days(p).filter(d => d !== t).pop();
+  el.querySelector('.ft').innerHTML =
+    `<div class="prev">${old ? `<i class="c${level(r[old])}"></i>${pl(r[old], 'faute')}<br>le ${fdate(old)}` : ''}</div>
+     <div class="cnt"><button class="b minus" data-a="-" ${has ? '' : 'disabled'} aria-label="Retirer une faute, page ${p}"><svg width="26" height="26" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2.6" stroke-linecap="round"><path d="M5 12h14"/></svg></button>
+     <button class="val ${has ? 'on c' + level(n) : ''}" data-a="0" aria-label="${has ? pl(n, 'faute') : 'Marquer sans faute'}, page ${p}">${has ? n : '<small>sans<br>faute</small>'}</button>
+     <button class="b" data-a="+" aria-label="Ajouter une faute, page ${p}"><svg width="26" height="26" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2.6" stroke-linecap="round"><path d="M5 12h14M12 5v14"/></svg></button></div>
+     <div class="num">${ar(p)}</div>`;
+}
+const feet = () => book.querySelectorAll('.pg').forEach(foot);
+function count(p, a) {
+  const t = today(), r = db.rec[p] ||= {}, n = r[t];
+  if (a === '+') r[t] = (n ?? 0) + 1;
+  else if (a === '0') { if (n === undefined) r[t] = 0; }
+  else if (n > 0) r[t] = n - 1;
+  else delete r[t];              // « − » à zéro : annule l'évaluation du jour
+  if (!Object.keys(r).length) delete db.rec[p];
+  save();
+}
+book.addEventListener('click', e => {
+  const b = e.target.closest('[data-a]');
+  if (b) { const el = b.closest('.pg'); count(+el.dataset.p, b.dataset.a); foot(el); return; }
+  if (e.target.closest('.ft')) return;
+  $('bar').classList.toggle('off');
+});
+book.addEventListener('scroll', () => {
+  if (lock || !book.clientWidth) return;
+  const i = Math.round(Math.abs(book.scrollLeft) / book.clientWidth);
+  if (i !== idx && slots[i]) { cur = pagesOf(i)[0]; show(i); }
+}, { passive: true });
+addEventListener('resize', layout);
+addEventListener('keydown', e => {
+  if (!$('dash').hidden || !$('veil').hidden || e.target.tagName === 'INPUT') return;
+  if (e.key === 'ArrowLeft') jump(cur + (two ? 2 : 1)); else if (e.key === 'ArrowRight') jump(cur - (two ? 2 : 1));
+});
+
+/* ---------- Barre ---------- */
+function bar() {
+  const ps = pagesOf(idx), l = ps[ps.length - 1];
+  $('jz').textContent = `Juz ${lastIdx(JUZ, l) + 1}`;
+  $('pg').textContent = ps.join(' – ');
+  $('su').textContent = SURAHS[surahAt(l)][1];
+  const on = ps.some(p => db.marks.includes(p));
+  $('bm').classList.toggle('on', on); $('bm').setAttribute('aria-pressed', on);
+}
+$('bm').onclick = () => {
+  const ps = pagesOf(idx), on = ps.some(p => db.marks.includes(p));
+  db.marks = db.marks.filter(p => !ps.includes(p)); if (!on) db.marks.unshift(cur);
+  save(); bar(); toast(on ? 'Signet retiré' : `Signet ajouté, page ${cur}`);
+};
+
+/* ---------- Panneaux ---------- */
+function open(id) { close(); $(id).hidden = false; $('veil').hidden = false; }
+function close() { $('list').hidden = $('set').hidden = $('veil').hidden = true; document.activeElement?.blur?.(); }
+$('veil').onclick = close;
+let ltab = 's';
+function list(t) {
+  if (t) ltab = t;
+  $('ltab').querySelectorAll('button').forEach(b => b.setAttribute('aria-selected', b.dataset.t === ltab));
+  const l = pagesOf(idx).at(-1), B = $('lbody');
+  const row = (p, a, b, on) => `<button class="row ${on ? 'cur' : ''}" data-go="${p}"><span class="g">${a}</span><span class="r">${b}</span></button>`;
+  B.innerHTML = ltab === 's' ? SURAHS.map((s, i) => row(s[0], `${i + 1}. ${esc(s[1])}<small><bdi>${esc(s[2])}</bdi> · <bdi>${s[3]} versets</bdi></small>`, s[0], i === surahAt(l))).join('')
+    : ltab === 'j' ? JUZ.map((p, i) => row(p, `Juz ${i + 1}<small>${esc(SURAHS[surahAt(p)][1])}</small>`, p, i === lastIdx(JUZ, l))).join('')
+    : db.marks.length ? db.marks.map(p => row(p, `Page ${p}<small>${esc(SURAHS[surahAt(p)][1])} · Juz ${lastIdx(JUZ, p) + 1}</small>`, '')).join('')
+    : '<div class="sec"><p>Aucun signet. Touche l’icône de signet en haut du mushaf pour garder une page.</p></div>';
+  const c = B.querySelector('.cur'); B.scrollTop = c ? c.offsetTop - B.offsetTop - 120 : 0;
+}
+$('li').onclick = $('su').onclick = () => { open('list'); list('s'); };
+$('jz').onclick = () => { open('list'); list('j'); };
+$('pg').onclick = () => { open('list'); list(); $('goto').value = ''; $('goto').focus(); };
+$('ltab').onclick = e => e.target.dataset.t && list(e.target.dataset.t);
+$('lbody').onclick = e => { const b = e.target.closest('[data-go]'); if (b) { close(); jump(+b.dataset.go); } };
+$('goto').onkeydown = e => {
+  if (e.key !== 'Enter') return;
+  const p = +e.target.value; if (Number.isInteger(p) && p >= 1 && p <= N) { close(); jump(p); } else toast('Entre un numéro entre 1 et 604');
+};
+
+/* ---------- Paramètres ---------- */
+let off = { n: 0, run: false, fail: false };
+function settings() {
+  const s = db.set, sg = (k, o) => `<div class="seg" data-k="${k}">${o.map(([v, t]) => `<button data-v="${v}" aria-pressed="${s[k] === v}">${t}</button>`).join('')}</div>`;
+  $('sbody').innerHTML = `
+  <div class="sec"><button class="btn pri" data-x="dash">Tableau de bord</button></div>
+  <div class="sec"><h3>Couleurs selon le nombre de fautes</h3>
+    ${[0, 1, 2, 3, 4].map(i => `<div class="thr"><i class="c${i}"></i><span>${NAMES[i]}<br><small style="color:var(--dim)">${range(i)}</small></span>${i > 0 && i < 4 ? `<button data-th="${i - 1}" data-d="-1" aria-label="Baisser la limite">−</button><button data-th="${i - 1}" data-d="1" aria-label="Augmenter la limite">+</button>` : ''}</div>`).join('')}</div>
+  <div class="sec"><h3>Note d’une page</h3>${sg('basis', [['last', 'Dernière'], ['avg3', 'Moy. des 3'], ['sum', 'Cumul']])}
+    <p>${{ last: 'Fautes du dernier jour où tu as récité la page.', avg3: 'Moyenne des 3 derniers jours où tu as récité la page.', sum: 'Total de toutes tes fautes depuis le début.' }[s.basis]}</p></div>
+  <div class="sec"><h3>Affichage</h3>${sg('theme', [['sable', 'Sable'], ['nuit', 'Nuit']])}</div>
+  <div class="sec"><h3>Mushaf hors ligne</h3><div id="offl"></div></div>
+  <div class="sec"><h3>Tes données</h3><p>Dernière sauvegarde : ${db.saved ? fdate(db.saved, 1) : 'jamais'}</p>
+    <div class="two"><button class="btn" data-x="exp">Exporter</button><button class="btn" data-x="imp">Importer</button></div>
+    <button class="danger" data-x="wipe">Effacer toutes les fautes</button></div>`;
+  offline();
+}
+function offline() {
+  const e = $('offl'); if (!e) return;
+  e.innerHTML = off.n >= N ? '<p>Les 604 pages sont sur l’appareil.</p>' : `<p style="margin-bottom:8px">${off.n} pages sur 604${off.fail ? '. Téléchargement interrompu.' : off.run ? ', téléchargement en cours…' : ''}</p><div class="prog"><b style="width:${off.n / N * 100}%"></b></div>${off.run ? '' : '<button class="btn" data-x="dl" style="width:100%;margin-top:10px">Télécharger</button>'}`;
+}
+$('gear').onclick = () => { open('set'); settings(); $('sbody').scrollTop = 0; };
+$('sbody').onclick = e => {
+  const b = e.target.closest('button'); if (!b) return;
+  const y = $('sbody').scrollTop;
+  if (b.dataset.v) { db.set[b.parentNode.dataset.k] = b.dataset.v; theme(); }
+  else if (b.dataset.th) {
+    const i = +b.dataset.th, t = [...db.set.thr]; t[i] += +b.dataset.d;
+    for (let k = i + 1; k < 3; k++) t[k] = Math.max(t[k], t[k - 1] + 1);
+    if (t[i] < (i ? t[i - 1] + 1 : 1)) return;
+    db.set.thr = t;
+  }
+  else return ({ dash: () => { close(); dash(); }, exp: exportData, imp: () => $('file').click(), dl: download, wipe: () => {
+    if (confirm('Effacer toutes les fautes enregistrées ? Exporte tes données avant si tu veux les garder.')) { db.rec = {}; save(); feet(); toast('Fautes effacées'); }
+  } })[b.dataset.x]?.();
+  save(); settings(); feet(); $('sbody').scrollTop = y;
+};
+function theme() {
+  document.documentElement.dataset.theme = db.set.theme;
+  document.querySelector('meta[name=theme-color]').content = db.set.theme === 'nuit' ? '#14130f' : '#ece8e0';
+}
+
+/* ---------- Export / import ---------- */
+async function exportData() {
+  const name = `itqan-${today()}.json`, txt = JSON.stringify({ ...db, saved: today() }, null, 1);
+  const file = new File([txt], name, { type: 'application/json' });
+  const done = () => { db.saved = today(); save(); if (!$('set').hidden) settings(); };
+  if (navigator.canShare?.({ files: [file] })) {
+    try { await navigator.share({ files: [file] }); done(); return; } catch (e) { if (e.name === 'AbortError') return; }
+  }
+  const a = document.createElement('a'); a.href = URL.createObjectURL(file); a.download = name; a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 30000); done();
+}
+$('file').onchange = async e => {
+  const f = e.target.files[0]; e.target.value = ''; if (!f) return;
+  let d; try { d = clean(JSON.parse(await f.text())); } catch { }
+  if (!d) return toast('Ce fichier n’est pas une sauvegarde de l’application');
+  let n = 0;
+  for (const p in d.rec) { db.rec[p] = { ...db.rec[p], ...d.rec[p] }; n++; }   // fusion : le fichier gagne sur un même jour
+  db.marks = [...new Set([...db.marks, ...d.marks])]; db.set = d.set;
+  save(); theme(); feet(); bar(); if (!$('set').hidden) settings(); toast(`${pl(n, 'page')} importée${n > 1 ? 's' : ''}`);
+};
+
+/* ---------- Tableau de bord ---------- */
+let kind = 'page';
+$('dtab').innerHTML = Object.entries(KINDS).map(([k, v]) => `<button data-k="${k}">${v.t}</button>`).join('');
+$('dtab').onclick = e => { if (e.target.dataset.k) { kind = e.target.dataset.k; dash(); $('body').scrollTop = 0; } };
+$('dback').onclick = () => { $('dash').hidden = true; };
+const COL = l => `var(--l${l})`;
+const strip = lv => `background:linear-gradient(90deg,${lv.map((l, i) => `${COL(l)} ${i / lv.length * 100}% ${(i + 1) / lv.length * 100}%`).join(',')})`;
+const cell = p => { const v = score(p); return `<button class="c${level(v)}" data-p="${p}" aria-label="Page ${p}, ${v === null ? 'non évaluée' : f1(v) + ' faute(s)'}">${p}</button>`; };
+function dash() {
+  $('dash').hidden = false;
+  $('dtab').querySelectorAll('button').forEach(b => b.setAttribute('aria-selected', b.dataset.k === kind));
+  const g = stats([1, N]), c = [0, 0, 0, 0, 0]; g.lv.forEach(l => l !== 'n' && c[l]++);
+  const seg = (n, k) => n ? `<div class="c${k}" style="flex:${n}"></div>` : '';
+  const worst = []; for (let p = 1; p <= N; p++) { const v = score(p); if (level(v) >= 2 && v !== null) worst.push([v, p]); }
+  worst.sort((a, b) => b[0] - a[0] || a[1] - b[1]);
+  let h = `<div class="wrap"><div class="sum"><div class="top"><span><b>${g.n}</b> pages évaluées sur 604</span>${g.n ? `<span><b>${f1(g.avg)}</b> ${g.avg >= 2 ? 'fautes' : 'faute'} par page en moyenne</span>` : ''}</div>
+    <div class="dist">${c.map(seg).join('')}${seg(N - g.n, 'n')}</div>
+    <div class="leg">${c.map((n, i) => `<span><i class="c${i}"></i>${NAMES[i]} (${range(i)}) <b>${n}</b></span>`).join('')}<span><i class="cn"></i>Non évaluées <b>${N - g.n}</b></span></div></div>`;
+  if (!g.n) h += '<p style="margin:0;color:var(--dim)">Récite une page, puis touche « + » à chaque faute ou « sans faute » : sa couleur apparaîtra ici.</p>';
+  if (worst.length) h += `<div><h2>À revoir en priorité</h2><div class="wor">${worst.slice(0, 15).map(([v, p]) => `<button class="c${level(v)}" data-p="${p}"><b>Page ${p}</b><small>${f1(v)} fautes · ${esc(SURAHS[surahAt(p)][1])}</small></button>`).join('')}</div></div>`;
+  if (kind === 'page') h += '<div>' + KINDS.juz.u.map((u, i) => `<div class="jz"><span>Juz ${i + 1}</span><div class="cells">${Array.from({ length: u[1] - u[0] + 1 }, (_, k) => cell(u[0] + k)).join('')}</div></div>`).join('') + '</div>';
+  else h += '<div class="grid">' + KINDS[kind].u.map((u, i) => {
+    const s = stats(u);
+    return `<button class="card" data-u="${i}"><div class="h"><span><b>${KINDS[kind].f(i)}</b><small>${esc(SURAHS[surahAt(u[0])][1])} · p. ${u[0]}${u[1] > u[0] ? ' à ' + u[1] : ''}</small></span><span class="chip c${level(s.avg)}">${s.n ? f1(s.avg) : '–'}</span></div><span class="strip" style="${strip(s.lv)}"></span><small>${s.n === s.tot ? 'Toutes les pages évaluées' : s.n ? `${s.n} sur ${s.tot} pages évaluées` : 'Non évalué'}</small></button>`;
+  }).join('') + '</div><p style="margin:0;color:var(--dim);font-size:14px">Le chiffre est la moyenne de fautes par page évaluée. Chaque bande montre les pages dans l’ordre.</p>';
+  $('body').innerHTML = h + '</div>';
+}
+$('body').onclick = e => {
+  const b = e.target.closest('button'); if (!b) return;
+  if (b.dataset.p) pageSheet(+b.dataset.p); else if (b.dataset.u) unitSheet(+b.dataset.u);
+};
+let back = null;
+function sheet(h) { $('sheet').innerHTML = h; $('sheet').hidden = $('veil2').hidden = false; }
+function unsheet() { $('sheet').hidden = $('veil2').hidden = true; back = null; }
+$('veil2').onclick = unsheet;
+function unitSheet(i) {
+  const u = KINDS[kind].u[i], s = stats(u); back = i;
+  sheet(`<div class="hd"><span><b>${KINDS[kind].f(i)}</b><small>Pages ${u[0]} à ${u[1]} · ${s.n} sur ${s.tot} évaluées</small></span><span class="chip c${level(s.avg)}">${s.n ? f1(s.avg) : '–'}</span></div>
+  <div class="bd scr"><div class="cells">${Array.from({ length: s.tot }, (_, k) => cell(u[0] + k)).join('')}</div><button class="btn pri" data-go="${u[0]}">Ouvrir à la page ${u[0]}</button></div>`);
+}
+function pageSheet(p) {
+  const v = score(p), d = days(p).reverse();
+  sheet(`<div class="hd"><span><b>Page ${p}</b><small>${esc(SURAHS[surahAt(p)][1])} · Juz ${lastIdx(JUZ, p) + 1}</small></span><span class="chip c${level(v)}">${v === null ? '–' : f1(v)}</span></div>
+  <div class="bd scr">${d.length ? `<div>${d.map(k => `<div class="hist"><span>${fdate(k, 1)}</span><span class="chip c${level(db.rec[p][k])}">${db.rec[p][k]}</span><button data-del="${k}" data-pg="${p}" aria-label="Supprimer ce résultat">×</button></div>`).join('')}</div>` : '<p style="margin:0;color:var(--dim)">Pas encore évaluée.</p>'}
+  <button class="btn pri" data-go="${p}">Ouvrir la page</button></div>`);
+}
+$('sheet').onclick = e => {
+  const b = e.target.closest('button'); if (!b) return;
+  if (b.dataset.go) { unsheet(); $('dash').hidden = true; jump(+b.dataset.go); }
+  else if (b.dataset.del) {
+    const p = +b.dataset.pg; delete db.rec[p][b.dataset.del]; if (!days(p).length) delete db.rec[p];
+    save(); feet(); dash(); pageSheet(p);
+  }
+  else if (b.dataset.p) pageSheet(+b.dataset.p);
+};
+
+/* ---------- Divers ---------- */
+let tt; function toast(m) { const e = $('toast'); e.textContent = m; e.classList.add('on'); clearTimeout(tt); tt = setTimeout(() => e.classList.remove('on'), 2600); }
+async function download() {
+  if (off.run || !('caches' in window) || !navigator.serviceWorker?.controller) return;
+  off.run = true; off.fail = false;
+  try {
+    const c = await caches.open('itqan-pages-v1'), have = new Set((await c.keys()).map(r => new URL(r.url).pathname));
+    const base = new URL('./', location.href), todo = [];
+    for (let p = 1; p <= N; p++) if (!have.has(new URL(src(p), base).pathname)) todo.push(p);
+    off.n = N - todo.length; offline();
+    await Promise.all(Array.from({ length: 4 }, async () => {
+      while (todo.length && !off.fail) {
+        const p = todo.shift();
+        try { const r = await fetch(src(p)); if (!r.ok) throw 0; await r.arrayBuffer(); off.n++; if (off.n % 5 === 0) offline(); } catch { off.fail = true; }
+      }
+    }));
+  } catch { off.fail = true; }
+  off.run = false; offline();
+}
+let wl; async function awake() { try { if (document.visibilityState === 'visible') wl = await navigator.wakeLock?.request('screen'); } catch { } }
+let day = today();
+document.addEventListener('visibilitychange', () => { awake(); if (document.visibilityState === 'visible' && today() !== day) { day = today(); feet(); } });
+document.addEventListener('gesturestart', e => e.preventDefault());
+
+theme(); layout(); awake();
+navigator.storage?.persist?.();
+if ('serviceWorker' in navigator && location.protocol.startsWith('http')) {
+  navigator.serviceWorker.register('sw.js').catch(() => { });
+  navigator.serviceWorker.ready.then(() => {
+    if (navigator.serviceWorker.controller) setTimeout(download, 1500);
+    else navigator.serviceWorker.addEventListener('controllerchange', () => setTimeout(download, 1500), { once: true });
+  });
+}
