@@ -7,7 +7,10 @@ const src = p => `pages/${String(p).padStart(3, '0')}.webp`;
 
 /* ---------- Données ---------- */
 // rec : { page : { "AAAA-MM-JJ" : nombre de fautes } }
-const blank = () => ({ v: 1, app: 'mushaf-itqan', rec: {}, marks: [], set: { thr: [2, 5, 9], basis: 'last', theme: 'sable' }, pos: 1, saved: null });
+// Limites hautes de : très bien, bien, moyen, non acquis (au-delà : mauvais), en total de fautes par partie
+const LIM = { page: [0, 2, 5, 9], rub: [1, 4, 9, 16], nisf: [2, 7, 16, 30], hizb: [3, 12, 28, 50], juz: [5, 20, 50, 90], quart: [30, 130, 350, 650], tiers: [40, 175, 470, 870] };
+const limOk = t => Array.isArray(t) && t.length === 4 && t.every(n => Number.isInteger(n) && n >= 0 && n <= 99999) && t[0] < t[1] && t[1] < t[2] && t[2] < t[3];
+const blank = () => ({ v: 1, app: 'mushaf-itqan', rec: {}, marks: [], set: { lim: Object.fromEntries(Object.entries(LIM).map(([k, t]) => [k, [...t]])), basis: 'last', theme: 'sable' }, pos: 1, saved: null });
 const isDay = d => /^\d{4}-\d\d-\d\d$/.test(d);
 // Ne garde que des valeurs valides : sert au chargement comme à l'import.
 function clean(o) {
@@ -19,7 +22,8 @@ function clean(o) {
   }
   if (Array.isArray(o.marks)) b.marks = [...new Set(o.marks.filter(p => Number.isInteger(p) && p >= 1 && p <= N))];
   const s = o.set || {};
-  if (Array.isArray(s.thr) && s.thr.length === 3 && s.thr.every(Number.isInteger) && s.thr[0] >= 1 && s.thr[0] < s.thr[1] && s.thr[1] < s.thr[2]) b.set.thr = s.thr;
+  if (Array.isArray(s.thr) && limOk([0, ...s.thr])) b.set.lim.page = [0, ...s.thr];   // ancien format
+  for (const k in LIM) if (limOk(s.lim?.[k])) b.set.lim[k] = [...s.lim[k]];
   if (['last', 'avg3', 'sum'].includes(s.basis)) b.set.basis = s.basis;
   if (['sable', 'nuit'].includes(s.theme)) b.set.theme = s.theme;
   if (Number.isInteger(o.pos) && o.pos >= 1 && o.pos <= N) b.pos = o.pos;
@@ -66,14 +70,17 @@ function score(p) {
   const l = db.set.basis === 'avg3' ? d.slice(-3) : d.slice(-1);
   return l.reduce((s, k) => s + r[k], 0) / l.length;
 }
-const level = v => v === null ? 'n' : v === 0 ? 0 : v <= db.set.thr[0] ? 1 : v <= db.set.thr[1] ? 2 : v <= db.set.thr[2] ? 3 : 4;
-const NAMES = ['Aucune faute', 'Bien', 'Moyen', 'Faible', 'À reprendre'];
-const range = i => { const [a, b, c] = db.set.thr; const r = (x, y) => x === y ? `${x}` : `${x} à ${y}`; return ['0', r(1, a), r(a + 1, b), r(b + 1, c), `${c + 1} et plus`][i]; };
+const level = (v, k = 'page') => { if (v === null) return 'n'; const i = db.set.lim[k].findIndex(m => v <= m); return i < 0 ? 4 : i; };
+const NAMES = ['Très bien', 'Bien', 'Moyen', 'Non acquis', 'Mauvais'];
+const range = (i, k) => { const t = db.set.lim[k]; if (i === 4) return `${t[3] + 1} et plus`; const a = i ? t[i - 1] + 1 : 0; return a === t[i] ? `${a}` : `${a} à ${t[i]}`; };
 function stats([a, b]) {
   let n = 0, s = 0; const lv = [];
   for (let p = a; p <= b; p++) { const v = score(p); lv.push(level(v)); if (v !== null) { n++; s += v; } }
-  return { n, tot: b - a + 1, avg: n ? s / n : null, lv };
+  s = Math.round(s * 100) / 100;
+  return { n, tot: b - a + 1, sum: n ? s : null, avg: n ? s / n : null, full: n === b - a + 1, lv };
 }
+// Partie incomplète : le total est provisoire, la couleur reste en contour.
+const chip = (s, k) => `<span class="chip ${s.n && !s.full ? 'part b' + level(s.sum, k) : 'c' + level(s.sum, k)}">${s.n ? f1(s.sum) : '–'}</span>`;
 
 /* ---------- Lecteur ---------- */
 const book = $('book');
@@ -188,12 +195,35 @@ $('goto').onkeydown = e => {
 
 /* ---------- Paramètres ---------- */
 let off = { n: 0, run: false, fail: false };
+let ek = 'page';   // découpage en cours de réglage
+const WHAT = { page: 'une page', rub: 'un rub', nisf: 'un nisf', hizb: 'un hizb', juz: 'un juz', quart: 'un quart du Coran', tiers: 'un tiers du Coran' };
+const step = k => ({ juz: 5, quart: 10, tiers: 10 }[k] || 1);
+function editor(k) {
+  return `<p>Total de fautes sur ${WHAT[k]}. Touche un nombre pour le saisir.</p>` + NAMES.map((n, i) => `<div class="thr"><i class="c${i}"></i><span>${n}<br><small style="color:var(--dim)">${range(i, k)}</small></span>${i < 4 ? `<button data-th="${i}" data-k="${k}" data-d="-1" aria-label="Baisser la limite, ${n}">−</button><input type="text" inputmode="numeric" data-in="${i}" data-k="${k}" value="${db.set.lim[k][i]}" aria-label="Maximum pour ${n}"><button data-th="${i}" data-k="${k}" data-d="1" aria-label="Augmenter la limite, ${n}">+</button>` : ''}</div>`).join('')
+    + (String(db.set.lim[k]) === String(LIM[k]) ? '' : `<button class="btn" data-rz="${k}">Revenir aux valeurs de départ</button>`);
+}
+function setLimit(k, i, v) {
+  if (!Number.isInteger(v) || v < i || v > 90000) { toast(`Entre un nombre à partir de ${i}`); return; }
+  const t = [...db.set.lim[k]]; t[i] = v;                  // les limites voisines suivent pour rester dans l’ordre
+  for (let a = i + 1; a < 4; a++) t[a] = Math.max(t[a], t[a - 1] + 1);
+  for (let a = i - 1; a >= 0; a--) t[a] = Math.min(t[a], t[a + 1] - 1);
+  db.set.lim[k] = t; save();
+}
+// Renvoie vrai si le clic concernait les seuils
+function limitClick(b) {
+  const k = b.dataset.k;
+  if (b.dataset.th) { const i = +b.dataset.th; setLimit(k, i, Math.max(i, db.set.lim[k][i] + b.dataset.d * step(k))); return true; }
+  if (b.dataset.rz) { db.set.lim[b.dataset.rz] = [...LIM[b.dataset.rz]]; save(); return true; }
+}
+function limitSheet() {
+  sheet(`<div class="hd"><span><b>Couleurs : ${KINDS[kind].t}</b><small>Chaque découpage a ses propres limites</small></span><button class="btn" data-ok="1">Terminé</button></div><div class="bd scr">${editor(kind)}</div>`);
+}
 function settings() {
   const s = db.set, sg = (k, o) => `<div class="seg" data-k="${k}">${o.map(([v, t]) => `<button data-v="${v}" aria-pressed="${s[k] === v}">${t}</button>`).join('')}</div>`;
   $('sbody').innerHTML = `
   <div class="sec"><button class="btn pri" data-x="dash">Tableau de bord</button></div>
   <div class="sec"><h3>Couleurs selon le nombre de fautes</h3>
-    ${[0, 1, 2, 3, 4].map(i => `<div class="thr"><i class="c${i}"></i><span>${NAMES[i]}<br><small style="color:var(--dim)">${range(i)}</small></span>${i > 0 && i < 4 ? `<button data-th="${i - 1}" data-d="-1" aria-label="Baisser la limite">−</button><button data-th="${i - 1}" data-d="1" aria-label="Augmenter la limite">+</button>` : ''}</div>`).join('')}</div>
+    <div class="seg kinds">${Object.entries(KINDS).map(([k, v]) => `<button data-ek="${k}" aria-pressed="${k === ek}">${v.t}</button>`).join('')}</div>${editor(ek)}</div>
   <div class="sec"><h3>Note d’une page</h3>${sg('basis', [['last', 'Dernière'], ['avg3', 'Moy. des 3'], ['sum', 'Cumul']])}
     <p>${{ last: 'Fautes du dernier jour où tu as récité la page.', avg3: 'Moyenne des 3 derniers jours où tu as récité la page.', sum: 'Total de toutes tes fautes depuis le début.' }[s.basis]}</p></div>
   <div class="sec"><h3>Affichage</h3>${sg('theme', [['sable', 'Sable'], ['nuit', 'Nuit']])}</div>
@@ -212,17 +242,16 @@ $('sbody').onclick = e => {
   const b = e.target.closest('button'); if (!b) return;
   const y = $('sbody').scrollTop;
   if (b.dataset.v) { db.set[b.parentNode.dataset.k] = b.dataset.v; theme(); }
-  else if (b.dataset.th) {
-    const i = +b.dataset.th, t = [...db.set.thr]; t[i] += +b.dataset.d;
-    for (let k = i + 1; k < 3; k++) t[k] = Math.max(t[k], t[k - 1] + 1);
-    if (t[i] < (i ? t[i - 1] + 1 : 1)) return;
-    db.set.thr = t;
-  }
+  else if (b.dataset.ek) ek = b.dataset.ek;
+  else if (limitClick(b)) { }
   else return ({ dash: () => { close(); dash(); }, exp: exportData, imp: () => $('file').click(), dl: download, wipe: () => {
     if (confirm('Effacer toutes les fautes enregistrées ? Exporte tes données avant si tu veux les garder.')) { db.rec = {}; save(); feet(); toast('Fautes effacées'); }
   } })[b.dataset.x]?.();
   save(); settings(); feet(); $('sbody').scrollTop = y;
 };
+$('sbody').addEventListener('change', e => { if (e.target.dataset.in) { const y = $('sbody').scrollTop; setLimit(e.target.dataset.k, +e.target.dataset.in, /^\d+$/.test(e.target.value.trim()) ? +e.target.value : NaN); settings(); feet(); $('sbody').scrollTop = y; } });
+$('sheet').addEventListener('change', e => { if (e.target.dataset.in) { setLimit(e.target.dataset.k, +e.target.dataset.in, /^\d+$/.test(e.target.value.trim()) ? +e.target.value : NaN); limitSheet(); dash(); feet(); } });
+document.addEventListener('keydown', e => { if (e.key === 'Enter' && e.target.dataset?.in) e.target.blur(); });
 function theme() {
   document.documentElement.dataset.theme = db.set.theme;
   document.querySelector('meta[name=theme-color]').content = db.set.theme === 'nuit' ? '#14130f' : '#ece8e0';
@@ -260,25 +289,26 @@ const cell = p => { const v = score(p); return `<button class="c${level(v)}" dat
 function dash() {
   $('dash').hidden = false;
   $('dtab').querySelectorAll('button').forEach(b => b.setAttribute('aria-selected', b.dataset.k === kind));
-  const g = stats([1, N]), c = [0, 0, 0, 0, 0]; g.lv.forEach(l => l !== 'n' && c[l]++);
+  const g = stats([1, N]), c = [0, 0, 0, 0, 0], all = kind === 'page' ? Array.from({ length: N }, (_, i) => [i + 1, i + 1]) : KINDS[kind].u;
+  let rest = 0; for (const u of all) { const s = stats(u); s.full ? c[level(s.sum, kind)]++ : rest++; }
   const seg = (n, k) => n ? `<div class="c${k}" style="flex:${n}"></div>` : '';
   const worst = []; for (let p = 1; p <= N; p++) { const v = score(p); if (level(v) >= 2 && v !== null) worst.push([v, p]); }
   worst.sort((a, b) => b[0] - a[0] || a[1] - b[1]);
   let h = `<div class="wrap"><div class="sum"><div class="top"><span><b>${g.n}</b> pages évaluées sur 604</span>${g.n ? `<span><b>${f1(g.avg)}</b> ${g.avg >= 2 ? 'fautes' : 'faute'} par page en moyenne</span>` : ''}</div>
-    <div class="dist">${c.map(seg).join('')}${seg(N - g.n, 'n')}</div>
-    <div class="leg">${c.map((n, i) => `<span><i class="c${i}"></i>${NAMES[i]} (${range(i)}) <b>${n}</b></span>`).join('')}<span><i class="cn"></i>Non évaluées <b>${N - g.n}</b></span></div></div>`;
+    <div class="dist">${c.map(seg).join('')}${seg(rest, 'n')}</div>
+    <div class="leg">${c.map((n, i) => `<span><i class="c${i}"></i>${NAMES[i]} (${range(i, kind)}) <b>${n}</b></span>`).join('')}<span><i class="cn"></i>${kind === 'page' ? 'Non évaluées' : 'Incomplets ou non évalués'} <b>${rest}</b></span></div><button class="btn" data-lim="1" style="justify-self:start">Régler les couleurs : ${KINDS[kind].t}</button></div>`;
   if (!g.n) h += '<p style="margin:0;color:var(--dim)">Récite une page, puis touche « + » à chaque faute ou « sans faute » : sa couleur apparaîtra ici.</p>';
   if (worst.length) h += `<div><h2>À revoir en priorité</h2><div class="wor">${worst.slice(0, 15).map(([v, p]) => `<button class="c${level(v)}" data-p="${p}"><b>Page ${p}</b><small>${f1(v)} fautes · ${esc(SURAHS[surahAt(p)][1])}</small></button>`).join('')}</div></div>`;
   if (kind === 'page') h += '<div>' + KINDS.juz.u.map((u, i) => `<div class="jz"><span>Juz ${i + 1}</span><div class="cells">${Array.from({ length: u[1] - u[0] + 1 }, (_, k) => cell(u[0] + k)).join('')}</div></div>`).join('') + '</div>';
   else h += '<div class="grid">' + KINDS[kind].u.map((u, i) => {
     const s = stats(u);
-    return `<button class="card" data-u="${i}"><div class="h"><span><b>${KINDS[kind].f(i)}</b><small>${esc(SURAHS[surahAt(u[0])][1])} · p. ${u[0]}${u[1] > u[0] ? ' à ' + u[1] : ''}</small></span><span class="chip c${level(s.avg)}">${s.n ? f1(s.avg) : '–'}</span></div><span class="strip" style="${strip(s.lv)}"></span><small>${s.n === s.tot ? 'Toutes les pages évaluées' : s.n ? `${s.n} sur ${s.tot} pages évaluées` : 'Non évalué'}</small></button>`;
-  }).join('') + '</div><p style="margin:0;color:var(--dim);font-size:14px">Le chiffre est la moyenne de fautes par page évaluée. Chaque bande montre les pages dans l’ordre.</p>';
+    return `<button class="card" data-u="${i}"><div class="h"><span><b>${KINDS[kind].f(i)}</b><small>${esc(SURAHS[surahAt(u[0])][1])} · p. ${u[0]}${u[1] > u[0] ? ' à ' + u[1] : ''}</small></span>${chip(s, kind)}</div><span class="strip" style="${strip(s.lv)}"></span><small>${s.n === s.tot ? 'Toutes les pages évaluées' : s.n ? `${s.n} sur ${s.tot} pages évaluées` : 'Non évalué'}</small></button>`;
+  }).join('') + '</div><p style="margin:0;color:var(--dim);font-size:14px">Le chiffre est le total de fautes. En contour : total provisoire, toutes les pages ne sont pas encore évaluées. Chaque bande montre les pages dans l’ordre.</p>';
   $('body').innerHTML = h + '</div>';
 }
 $('body').onclick = e => {
   const b = e.target.closest('button'); if (!b) return;
-  if (b.dataset.p) pageSheet(+b.dataset.p); else if (b.dataset.u) unitSheet(+b.dataset.u);
+  if (b.dataset.lim) limitSheet(); else if (b.dataset.p) pageSheet(+b.dataset.p); else if (b.dataset.u) unitSheet(+b.dataset.u);
 };
 let back = null;
 function sheet(h) { $('sheet').innerHTML = h; $('sheet').hidden = $('veil2').hidden = false; }
@@ -286,7 +316,7 @@ function unsheet() { $('sheet').hidden = $('veil2').hidden = true; back = null; 
 $('veil2').onclick = unsheet;
 function unitSheet(i) {
   const u = KINDS[kind].u[i], s = stats(u); back = i;
-  sheet(`<div class="hd"><span><b>${KINDS[kind].f(i)}</b><small>Pages ${u[0]} à ${u[1]} · ${s.n} sur ${s.tot} évaluées</small></span><span class="chip c${level(s.avg)}">${s.n ? f1(s.avg) : '–'}</span></div>
+  sheet(`<div class="hd"><span><b>${KINDS[kind].f(i)}</b><small>Pages ${u[0]} à ${u[1]} · ${s.n} sur ${s.tot} évaluées</small></span>${chip(s, kind)}</div>
   <div class="bd scr"><div class="cells">${Array.from({ length: s.tot }, (_, k) => cell(u[0] + k)).join('')}</div><button class="btn pri" data-go="${u[0]}">Ouvrir à la page ${u[0]}</button></div>`);
 }
 function pageSheet(p) {
@@ -297,7 +327,9 @@ function pageSheet(p) {
 }
 $('sheet').onclick = e => {
   const b = e.target.closest('button'); if (!b) return;
-  if (b.dataset.go) { unsheet(); $('dash').hidden = true; jump(+b.dataset.go); }
+  if (b.dataset.ok) unsheet();
+  else if (limitClick(b)) { const y = $('sheet').querySelector('.scr').scrollTop; limitSheet(); $('sheet').querySelector('.scr').scrollTop = y; dash(); feet(); }
+  else if (b.dataset.go) { unsheet(); $('dash').hidden = true; jump(+b.dataset.go); }
   else if (b.dataset.del) {
     const p = +b.dataset.pg; delete db.rec[p][b.dataset.del]; if (!days(p).length) delete db.rec[p];
     save(); feet(); dash(); pageSheet(p);
@@ -332,6 +364,7 @@ document.addEventListener('gesturestart', e => e.preventDefault());
 theme(); layout(); awake();
 navigator.storage?.persist?.();
 if ('serviceWorker' in navigator && location.protocol.startsWith('http')) {
+  if (navigator.serviceWorker.controller) navigator.serviceWorker.addEventListener('controllerchange', () => location.reload(), { once: true });   // nouvelle version
   navigator.serviceWorker.register('sw.js').catch(() => { });
   navigator.serviceWorker.ready.then(() => {
     if (navigator.serviceWorker.controller) setTimeout(download, 1500);

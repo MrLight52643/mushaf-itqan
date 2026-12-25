@@ -1,4 +1,4 @@
-const SHELL='itqan-shell-v1', PAGES='itqan-pages-v1';
+const SHELL='itqan-shell-v2', PAGES='itqan-pages-v1';
 const FILES=['./','index.html','data.js','app.js','manifest.webmanifest','icon-180.png','icon-192.png','icon-512.png'];
 self.addEventListener('install',e=>e.waitUntil(caches.open(SHELL).then(c=>c.addAll(FILES.map(f=>new Request(f,{cache:'reload'})))).then(()=>self.skipWaiting())));
 self.addEventListener('activate',e=>e.waitUntil(caches.keys().then(k=>Promise.all(k.filter(n=>n.startsWith('itqan-')&&n!==SHELL&&n!==PAGES).map(n=>caches.delete(n)))).then(()=>self.clients.claim())));
