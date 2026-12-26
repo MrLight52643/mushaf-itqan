@@ -1,0 +1,22 @@
+plugins { id 'com.android.application' }
+// L'application web, à la racine du dépôt, est copiée dans l'APK.
+def web = layout.buildDirectory.dir('web')
+def copyWeb = tasks.register('copyWeb', Sync) {
+    from(rootDir.parentFile) { include 'index.html', 'app.js', 'data.js', 'manifest.webmanifest', 'icon-*.png', 'pages/*.webp' }
+    into web.map { it.dir('www') }
+}
+android {
+    namespace 'com.mrlight.itqan'
+    compileSdk 34
+    defaultConfig {
+        applicationId 'com.mrlight.itqan'
+        minSdk 26
+        targetSdk 34
+        versionCode((System.getenv('GITHUB_RUN_NUMBER') ?: '1').toInteger())
+        versionName "1.${versionCode}"
+    }
+    compileOptions { sourceCompatibility JavaVersion.VERSION_17; targetCompatibility JavaVersion.VERSION_17 }
+    sourceSets.main.assets.srcDirs += web.get().asFile
+    androidResources { noCompress 'webp' }
+}
+tasks.named('preBuild') { dependsOn copyWeb }

@@ -1,0 +1,8 @@
+<resources>
+  <color name="sable">#ECE8E0</color><color name="vert">#183E2A</color>
+  <style name="App" parent="android:Theme.Material.Light.NoActionBar">
+    <item name="android:windowBackground">@color/sable</item><item name="android:statusBarColor">@color/sable</item>
+    <item name="android:navigationBarColor">@color/sable</item><item name="android:windowLightStatusBar">true</item>
+    <item name="android:colorAccent">#8A5F22</item>
+  </style>
+</resources>

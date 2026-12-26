@@ -194,7 +194,8 @@ $('goto').onkeydown = e => {
 };
 
 /* ---------- Paramètres ---------- */
-let off = { n: 0, run: false, fail: false };
+const APK = window.ItqanApp;   // présent seulement dans l'application Android
+let off = { n: APK ? N : 0, run: false, fail: false };
 let ek = 'page';   // découpage en cours de réglage
 const WHAT = { page: 'une page', rub: 'un rub', nisf: 'un nisf', hizb: 'un hizb', juz: 'un juz', quart: 'un quart du Coran', tiers: 'un tiers du Coran' };
 const step = k => ({ juz: 5, quart: 10, tiers: 10 }[k] || 1);
@@ -255,13 +256,20 @@ document.addEventListener('keydown', e => { if (e.key === 'Enter' && e.target.da
 function theme() {
   document.documentElement.dataset.theme = db.set.theme;
   document.querySelector('meta[name=theme-color]').content = db.set.theme === 'nuit' ? '#14130f' : '#ece8e0';
+  APK?.night(db.set.theme === 'nuit');
 }
+// Bouton Retour d'Android : ferme ce qui est ouvert
+window.itqanBack = () => {
+  if (!$('sheet').hidden) unsheet(); else if (!$('dash').hidden) $('dash').hidden = true; else if (!$('veil').hidden) close(); else return false;
+  return true;
+};
 
 /* ---------- Export / import ---------- */
 async function exportData() {
   const name = `itqan-${today()}.json`, txt = JSON.stringify({ ...db, saved: today() }, null, 1);
   const file = new File([txt], name, { type: 'application/json' });
   const done = () => { db.saved = today(); save(); if (!$('set').hidden) settings(); };
+  if (APK) { window.itqanSaved = ok => { if (ok) { done(); toast('Sauvegarde enregistrée'); } else toast('Sauvegarde non enregistrée'); }; APK.save(name, txt); return; }
   if (navigator.canShare?.({ files: [file] })) {
     try { await navigator.share({ files: [file] }); done(); return; } catch (e) { if (e.name === 'AbortError') return; }
   }
@@ -363,7 +371,7 @@ document.addEventListener('gesturestart', e => e.preventDefault());
 
 theme(); layout(); awake();
 navigator.storage?.persist?.();
-if ('serviceWorker' in navigator && location.protocol.startsWith('http')) {
+if (!APK && 'serviceWorker' in navigator && location.protocol.startsWith('http')) {
   if (navigator.serviceWorker.controller) navigator.serviceWorker.addEventListener('controllerchange', () => location.reload(), { once: true });   // nouvelle version
   navigator.serviceWorker.register('sw.js').catch(() => { });
   navigator.serviceWorker.ready.then(() => {
