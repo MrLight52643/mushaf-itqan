@@ -10,7 +10,7 @@ const src = p => `pages/${String(p).padStart(3, '0')}.webp`;
 // Limites hautes de : très bien, bien, moyen, non acquis (au-delà : mauvais), en total de fautes par partie
 const LIM = { page: [0, 2, 5, 9], rub: [1, 4, 9, 16], nisf: [2, 7, 16, 30], hizb: [3, 12, 28, 50], juz: [5, 20, 50, 90], quart: [30, 130, 350, 650], tiers: [40, 175, 470, 870] };
 const limOk = t => Array.isArray(t) && t.length === 4 && t.every(n => Number.isInteger(n) && n >= 0 && n <= 99999) && t[0] < t[1] && t[1] < t[2] && t[2] < t[3];
-const blank = () => ({ v: 1, app: 'mushaf-itqan', rec: {}, marks: [], set: { lim: Object.fromEntries(Object.entries(LIM).map(([k, t]) => [k, [...t]])), basis: 'last', theme: 'sable' }, pos: 1, saved: null });
+const blank = () => ({ v: 1, app: 'mushaf-itqan', rec: {}, marks: [], set: { lim: Object.fromEntries(Object.entries(LIM).map(([k, t]) => [k, [...t]])), basis: 'last', theme: 'sable', def: 'ok' }, pos: 1, saved: null });
 const isDay = d => /^\d{4}-\d\d-\d\d$/.test(d);
 // Ne garde que des valeurs valides : sert au chargement comme à l'import.
 function clean(o) {
@@ -26,6 +26,7 @@ function clean(o) {
   for (const k in LIM) if (limOk(s.lim?.[k])) b.set.lim[k] = [...s.lim[k]];
   if (['last', 'avg3', 'sum'].includes(s.basis)) b.set.basis = s.basis;
   if (['sable', 'nuit'].includes(s.theme)) b.set.theme = s.theme;
+  if (['ok', 'none'].includes(s.def)) b.set.def = s.def;
   if (Number.isInteger(o.pos) && o.pos >= 1 && o.pos <= N) b.pos = o.pos;
   if (typeof o.saved === 'string' && isDay(o.saved)) b.saved = o.saved;
   return b;
@@ -64,8 +65,8 @@ const JUZ = KINDS.juz.u.map(u => u[0]);
 /* ---------- Maîtrise ---------- */
 const days = p => Object.keys(db.rec[p] || {}).sort();
 function score(p) {
-  const r = db.rec[p]; if (!r) return null;
-  const d = days(p); if (!d.length) return null;
+  const r = db.rec[p], d = days(p);
+  if (!d.length) return db.set.def === 'ok' ? 0 : null;   // page jamais notée : sans faute par défaut
   if (db.set.basis === 'sum') return d.reduce((s, k) => s + r[k], 0);
   const l = db.set.basis === 'avg3' ? d.slice(-3) : d.slice(-1);
   return l.reduce((s, k) => s + r[k], 0) / l.length;
@@ -74,10 +75,10 @@ const level = (v, k = 'page') => { if (v === null) return 'n'; const i = db.set.
 const NAMES = ['Très bien', 'Bien', 'Moyen', 'Non acquis', 'Mauvais'];
 const range = (i, k) => { const t = db.set.lim[k]; if (i === 4) return `${t[3] + 1} et plus`; const a = i ? t[i - 1] + 1 : 0; return a === t[i] ? `${a}` : `${a} à ${t[i]}`; };
 function stats([a, b]) {
-  let n = 0, s = 0; const lv = [];
-  for (let p = a; p <= b; p++) { const v = score(p); lv.push(level(v)); if (v !== null) { n++; s += v; } }
+  let n = 0, s = 0, noted = 0; const lv = [];
+  for (let p = a; p <= b; p++) { const v = score(p); if (db.rec[p]) noted++; lv.push(level(v)); if (v !== null) { n++; s += v; } }
   s = Math.round(s * 100) / 100;
-  return { n, tot: b - a + 1, sum: n ? s : null, avg: n ? s / n : null, full: n === b - a + 1, lv };
+  return { n, noted, tot: b - a + 1, sum: n ? s : null, avg: n ? s / n : null, full: n === b - a + 1, lv };
 }
 // Partie incomplète : le total est provisoire, la couleur reste en contour.
 const chip = (s, k) => `<span class="chip ${s.n && !s.full ? 'part b' + level(s.sum, k) : 'c' + level(s.sum, k)}">${s.n ? f1(s.sum) : '–'}</span>`;
@@ -118,10 +119,11 @@ function fill(k) {
 function foot(el) {
   const p = +el.dataset.p, t = today(), r = db.rec[p] || {}, n = r[t], has = n !== undefined;
   const old = days(p).filter(d => d !== t).pop();
+  const zero = !has && score(p) === 0;   // déjà « sans faute » : on affiche 0. Sinon il faut confirmer, pour ne pas effacer d'anciennes fautes.
   el.querySelector('.ft').innerHTML =
     `<div class="prev">${old ? `<i class="c${level(r[old])}"></i>${pl(r[old], 'faute')}<br>le ${fdate(old)}` : ''}</div>
      <div class="cnt"><button class="b minus" data-a="-" ${has ? '' : 'disabled'} aria-label="Retirer une faute, page ${p}"><svg width="26" height="26" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2.6" stroke-linecap="round"><path d="M5 12h14"/></svg></button>
-     <button class="val ${has ? 'on c' + level(n) : ''}" data-a="0" aria-label="${has ? pl(n, 'faute') : 'Marquer sans faute'}, page ${p}">${has ? n : '<small>sans<br>faute</small>'}</button>
+     <button class="val ${has ? 'on c' + level(n) : zero ? 'on c0' : ''}" data-a="0" aria-label="${has ? pl(n, 'faute') : zero ? '0 faute' : 'Marquer sans faute'}, page ${p}">${has ? n : zero ? 0 : '<small>sans<br>faute</small>'}</button>
      <button class="b" data-a="+" aria-label="Ajouter une faute, page ${p}"><svg width="26" height="26" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2.6" stroke-linecap="round"><path d="M5 12h14M12 5v14"/></svg></button></div>
      <div class="num">${ar(p)}</div>`;
 }
@@ -195,7 +197,7 @@ $('goto').onkeydown = e => {
 
 /* ---------- Paramètres ---------- */
 const APK = window.ItqanApp;   // présent seulement dans l'application Android
-let off = { n: APK ? N : 0, run: false, fail: false };
+let off = { n: APK ? N : 0, run: false, wait: 0, err: '' };
 let ek = 'page';   // découpage en cours de réglage
 const WHAT = { page: 'une page', rub: 'un rub', nisf: 'un nisf', hizb: 'un hizb', juz: 'un juz', quart: 'un quart du Coran', tiers: 'un tiers du Coran' };
 const step = k => ({ juz: 5, quart: 10, tiers: 10 }[k] || 1);
@@ -223,20 +225,26 @@ function settings() {
   const s = db.set, sg = (k, o) => `<div class="seg" data-k="${k}">${o.map(([v, t]) => `<button data-v="${v}" aria-pressed="${s[k] === v}">${t}</button>`).join('')}</div>`;
   $('sbody').innerHTML = `
   <div class="sec"><button class="btn pri" data-x="dash">Tableau de bord</button></div>
+  <div class="sec"><h3>Télécharger le Coran</h3><div id="offl"></div></div>
   <div class="sec"><h3>Couleurs selon le nombre de fautes</h3>
     <div class="seg kinds">${Object.entries(KINDS).map(([k, v]) => `<button data-ek="${k}" aria-pressed="${k === ek}">${v.t}</button>`).join('')}</div>${editor(ek)}</div>
   <div class="sec"><h3>Note d’une page</h3>${sg('basis', [['last', 'Dernière'], ['avg3', 'Moy. des 3'], ['sum', 'Cumul']])}
     <p>${{ last: 'Fautes du dernier jour où tu as récité la page.', avg3: 'Moyenne des 3 derniers jours où tu as récité la page.', sum: 'Total de toutes tes fautes depuis le début.' }[s.basis]}</p></div>
+  <div class="sec"><h3>Page jamais notée</h3>${sg('def', [['ok', 'Très bien'], ['none', 'Non évaluée']])}</div>
   <div class="sec"><h3>Affichage</h3>${sg('theme', [['sable', 'Sable'], ['nuit', 'Nuit']])}</div>
-  <div class="sec"><h3>Mushaf hors ligne</h3><div id="offl"></div></div>
   <div class="sec"><h3>Tes données</h3><p>Dernière sauvegarde : ${db.saved ? fdate(db.saved, 1) : 'jamais'}</p>
     <div class="two"><button class="btn" data-x="exp">Exporter</button><button class="btn" data-x="imp">Importer</button></div>
     <button class="danger" data-x="wipe">Effacer toutes les fautes</button></div>`;
   offline();
 }
 function offline() {
+  const busy = off.run || off.wait, bar = $('dl');
+  bar.hidden = APK || off.n >= N || !busy;
+  bar.querySelector('b').style.width = off.n / N * 100 + '%';
+  bar.querySelector('span').textContent = off.wait ? `Téléchargement en pause : ${off.n} / 604` : `Téléchargement du Coran : ${off.n} / 604`;
   const e = $('offl'); if (!e) return;
-  e.innerHTML = off.n >= N ? '<p>Les 604 pages sont sur l’appareil.</p>' : `<p style="margin-bottom:8px">${off.n} pages sur 604${off.fail ? '. Téléchargement interrompu.' : off.run ? ', téléchargement en cours…' : ''}</p><div class="prog"><b style="width:${off.n / N * 100}%"></b></div>${off.run ? '' : '<button class="btn" data-x="dl" style="width:100%;margin-top:10px">Télécharger</button>'}`;
+  e.innerHTML = off.n >= N ? '<p>Les 604 pages sont sur l’appareil. Le Coran marche sans connexion.</p>'
+    : `<p style="margin-bottom:8px">${off.n} pages sur 604. ${off.err || (off.run ? 'Garde l’application ouverte.' : off.wait ? 'Connexion perdue, reprise automatique.' : '')}</p><div class="prog"><b style="width:${off.n / N * 100}%"></b></div><button class="btn pri" data-x="dl" style="width:100%;margin-top:10px" ${off.run ? 'disabled' : ''}>${off.run ? 'Téléchargement en cours…' : 'Télécharger le Coran'}</button>`;
 }
 $('gear').onclick = () => { open('set'); settings(); $('sbody').scrollTop = 0; };
 $('sbody').onclick = e => {
@@ -302,16 +310,16 @@ function dash() {
   const seg = (n, k) => n ? `<div class="c${k}" style="flex:${n}"></div>` : '';
   const worst = []; for (let p = 1; p <= N; p++) { const v = score(p); if (level(v) >= 2 && v !== null) worst.push([v, p]); }
   worst.sort((a, b) => b[0] - a[0] || a[1] - b[1]);
-  let h = `<div class="wrap"><div class="sum"><div class="top"><span><b>${g.n}</b> pages évaluées sur 604</span>${g.n ? `<span><b>${f1(g.avg)}</b> ${g.avg >= 2 ? 'fautes' : 'faute'} par page en moyenne</span>` : ''}</div>
+  let h = `<div class="wrap"><div class="sum"><div class="top"><span><b>${g.noted}</b> ${g.noted > 1 ? 'pages notées' : 'page notée'} sur 604${db.set.def === 'ok' ? ', les autres comptent sans faute' : ''}</span>${g.n ? `<span><b>${f1(g.avg)}</b> ${g.avg >= 2 ? 'fautes' : 'faute'} par page en moyenne</span>` : ''}</div>
     <div class="dist">${c.map(seg).join('')}${seg(rest, 'n')}</div>
-    <div class="leg">${c.map((n, i) => `<span><i class="c${i}"></i>${NAMES[i]} (${range(i, kind)}) <b>${n}</b></span>`).join('')}<span><i class="cn"></i>${kind === 'page' ? 'Non évaluées' : 'Incomplets ou non évalués'} <b>${rest}</b></span></div><button class="btn" data-lim="1" style="justify-self:start">Régler les couleurs : ${KINDS[kind].t}</button></div>`;
-  if (!g.n) h += '<p style="margin:0;color:var(--dim)">Récite une page, puis touche « + » à chaque faute ou « sans faute » : sa couleur apparaîtra ici.</p>';
+    <div class="leg">${c.map((n, i) => `<span><i class="c${i}"></i>${NAMES[i]} (${range(i, kind)}) <b>${n}</b></span>`).join('')}${rest ? `<span><i class="cn"></i>${kind === 'page' ? 'Non évaluées' : 'Incomplets ou non évalués'} <b>${rest}</b></span>` : ''}</div><button class="btn" data-lim="1" style="justify-self:start">Régler les couleurs : ${KINDS[kind].t}</button></div>`;
+  if (!g.noted) h += '<p style="margin:0;color:var(--dim)">Récite une page et touche « + » à chaque faute : sa couleur changera ici.</p>';
   if (worst.length) h += `<div><h2>À revoir en priorité</h2><div class="wor">${worst.slice(0, 15).map(([v, p]) => `<button class="c${level(v)}" data-p="${p}"><b>Page ${p}</b><small>${f1(v)} fautes · ${esc(SURAHS[surahAt(p)][1])}</small></button>`).join('')}</div></div>`;
   if (kind === 'page') h += '<div>' + KINDS.juz.u.map((u, i) => `<div class="jz"><span>Juz ${i + 1}</span><div class="cells">${Array.from({ length: u[1] - u[0] + 1 }, (_, k) => cell(u[0] + k)).join('')}</div></div>`).join('') + '</div>';
   else h += '<div class="grid">' + KINDS[kind].u.map((u, i) => {
     const s = stats(u);
-    return `<button class="card" data-u="${i}"><div class="h"><span><b>${KINDS[kind].f(i)}</b><small>${esc(SURAHS[surahAt(u[0])][1])} · p. ${u[0]}${u[1] > u[0] ? ' à ' + u[1] : ''}</small></span>${chip(s, kind)}</div><span class="strip" style="${strip(s.lv)}"></span><small>${s.n === s.tot ? 'Toutes les pages évaluées' : s.n ? `${s.n} sur ${s.tot} pages évaluées` : 'Non évalué'}</small></button>`;
-  }).join('') + '</div><p style="margin:0;color:var(--dim);font-size:14px">Le chiffre est le total de fautes. En contour : total provisoire, toutes les pages ne sont pas encore évaluées. Chaque bande montre les pages dans l’ordre.</p>';
+    return `<button class="card" data-u="${i}"><div class="h"><span><b>${KINDS[kind].f(i)}</b><small>${esc(SURAHS[surahAt(u[0])][1])} · p. ${u[0]}${u[1] > u[0] ? ' à ' + u[1] : ''}</small></span>${chip(s, kind)}</div><span class="strip" style="${strip(s.lv)}"></span><small>${s.noted === s.tot ? 'Toutes les pages notées' : s.noted ? `${s.noted} sur ${s.tot} pages notées` : 'Aucune page notée'}</small></button>`;
+  }).join('') + '</div><p style="margin:0;color:var(--dim);font-size:14px">Le chiffre est le total de fautes. ' + (db.set.def === 'ok' ? '' : 'En contour : total provisoire, toutes les pages ne sont pas encore évaluées. ') + 'Chaque bande montre les pages dans l’ordre.</p>';
   $('body').innerHTML = h + '</div>';
 }
 $('body').onclick = e => {
@@ -324,13 +332,13 @@ function unsheet() { $('sheet').hidden = $('veil2').hidden = true; back = null; 
 $('veil2').onclick = unsheet;
 function unitSheet(i) {
   const u = KINDS[kind].u[i], s = stats(u); back = i;
-  sheet(`<div class="hd"><span><b>${KINDS[kind].f(i)}</b><small>Pages ${u[0]} à ${u[1]} · ${s.n} sur ${s.tot} évaluées</small></span>${chip(s, kind)}</div>
+  sheet(`<div class="hd"><span><b>${KINDS[kind].f(i)}</b><small>Pages ${u[0]} à ${u[1]} · ${s.noted} sur ${s.tot} notées</small></span>${chip(s, kind)}</div>
   <div class="bd scr"><div class="cells">${Array.from({ length: s.tot }, (_, k) => cell(u[0] + k)).join('')}</div><button class="btn pri" data-go="${u[0]}">Ouvrir à la page ${u[0]}</button></div>`);
 }
 function pageSheet(p) {
   const v = score(p), d = days(p).reverse();
   sheet(`<div class="hd"><span><b>Page ${p}</b><small>${esc(SURAHS[surahAt(p)][1])} · Juz ${lastIdx(JUZ, p) + 1}</small></span><span class="chip c${level(v)}">${v === null ? '–' : f1(v)}</span></div>
-  <div class="bd scr">${d.length ? `<div>${d.map(k => `<div class="hist"><span>${fdate(k, 1)}</span><span class="chip c${level(db.rec[p][k])}">${db.rec[p][k]}</span><button data-del="${k}" data-pg="${p}" aria-label="Supprimer ce résultat">×</button></div>`).join('')}</div>` : '<p style="margin:0;color:var(--dim)">Pas encore évaluée.</p>'}
+  <div class="bd scr">${d.length ? `<div>${d.map(k => `<div class="hist"><span>${fdate(k, 1)}</span><span class="chip c${level(db.rec[p][k])}">${db.rec[p][k]}</span><button data-del="${k}" data-pg="${p}" aria-label="Supprimer ce résultat">×</button></div>`).join('')}</div>` : `<p style="margin:0;color:var(--dim)">Pas encore notée${db.set.def === 'ok' ? ' : elle compte sans faute' : ''}.</p>`}
   <button class="btn pri" data-go="${p}">Ouvrir la page</button></div>`);
 }
 $('sheet').onclick = e => {
@@ -347,26 +355,44 @@ $('sheet').onclick = e => {
 
 /* ---------- Divers ---------- */
 let tt; function toast(m) { const e = $('toast'); e.textContent = m; e.classList.add('on'); clearTimeout(tt); tt = setTimeout(() => e.classList.remove('on'), 2600); }
+// Télécharge les pages manquantes. Réessaie chaque page, puis reprend tout seul après une coupure.
 async function download() {
-  if (off.run || !('caches' in window) || !navigator.serviceWorker?.controller) return;
-  off.run = true; off.fail = false;
+  if (APK || off.run || off.n >= N) return;
+  if (!('caches' in window)) { off.err = 'Ouvre l’application depuis son icône ou depuis Safari, hors navigation privée.'; offline(); return; }
+  clearTimeout(off.wait); off.wait = 0; off.run = true; off.err = ''; offline();
+  let lost = false;
   try {
     const c = await caches.open('itqan-pages-v1'), have = new Set((await c.keys()).map(r => new URL(r.url).pathname));
-    const base = new URL('./', location.href), todo = [];
-    for (let p = 1; p <= N; p++) if (!have.has(new URL(src(p), base).pathname)) todo.push(p);
+    const path = p => new URL(src(p), location.href).pathname, todo = [];
+    // La page affichée et les suivantes d'abord
+    for (let i = 0; i < N; i++) { const p = (cur - 1 + i) % N + 1; if (!have.has(path(p))) todo.push(p); }
     off.n = N - todo.length; offline();
     await Promise.all(Array.from({ length: 4 }, async () => {
-      while (todo.length && !off.fail) {
+      while (todo.length && !lost && !off.err) {
         const p = todo.shift();
-        try { const r = await fetch(src(p)); if (!r.ok) throw 0; await r.arrayBuffer(); off.n++; if (off.n % 5 === 0) offline(); } catch { off.fail = true; }
+        for (let k = 1; ; k++) {
+          let r = null;
+          try { r = await fetch(src(p)); if (!r.ok) throw 0; r = new Response(await r.blob(), { headers: { 'Content-Type': 'image/webp' } }); } catch { r = null; }
+          if (r) {
+            try { await c.put(path(p), r); off.n++; if (off.n % 4 === 0) offline(); }
+            catch { off.err = 'Espace insuffisant sur l’appareil. Libère environ 100 Mo, puis réessaie.'; }
+            break;
+          }
+          if (k === 3) { lost = true; break; }
+          await new Promise(f => setTimeout(f, 800 * k));
+        }
       }
     }));
-  } catch { off.fail = true; }
-  off.run = false; offline();
+  } catch { lost = true; }
+  off.run = false;
+  if (off.n >= N) toast('Coran téléchargé : il marche sans connexion');
+  else if (lost && !off.err) off.wait = setTimeout(download, 20000);
+  offline();
 }
+addEventListener('online', download);
 let wl; async function awake() { try { if (document.visibilityState === 'visible') wl = await navigator.wakeLock?.request('screen'); } catch { } }
 let day = today();
-document.addEventListener('visibilitychange', () => { awake(); if (document.visibilityState === 'visible' && today() !== day) { day = today(); feet(); } });
+document.addEventListener('visibilitychange', () => { awake(); if (document.visibilityState !== 'visible') return; download(); if (today() !== day) { day = today(); feet(); } });
 document.addEventListener('gesturestart', e => e.preventDefault());
 
 theme(); layout(); awake();
@@ -374,8 +400,5 @@ navigator.storage?.persist?.();
 if (!APK && 'serviceWorker' in navigator && location.protocol.startsWith('http')) {
   if (navigator.serviceWorker.controller) navigator.serviceWorker.addEventListener('controllerchange', () => location.reload(), { once: true });   // nouvelle version
   navigator.serviceWorker.register('sw.js').catch(() => { });
-  navigator.serviceWorker.ready.then(() => {
-    if (navigator.serviceWorker.controller) setTimeout(download, 1500);
-    else navigator.serviceWorker.addEventListener('controllerchange', () => setTimeout(download, 1500), { once: true });
-  });
 }
+if (location.protocol.startsWith('http')) setTimeout(download, 1200);
